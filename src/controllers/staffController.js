@@ -63,92 +63,85 @@ function admissionMatchesStaff(admission, staffCat, staffLevels) {
   return true;
 }
 
+// src/controllers/staffController.js
+
+// ... (keep getMyClasses exactly as it is) ...
+
 async function getMyStudents(staffId) {
-  const [classes, staffProfile] = await Promise.all([
-    getMyClasses(staffId),
-    getStaffProfile(staffId),
-  ]);
-
-  const staffCat = staffProfile?.staff_category || null;
-  const staffLevels = Array.isArray(staffProfile?.staff_levels)
-    ? staffProfile.staff_levels
-    : [];
-
+  // 1. Get the classes this staff member teaches
+  const classes = await getMyClasses(staffId);
   const classIds = classes.map((c) => c.id);
-  const enrolledIds = new Set();
-  const byClass = {};
 
-  if (classIds.length > 0) {
-    const { data: enrolls, error } = await supabaseAdmin
-      .from('student_classes')
-      .select('class_id, student_id, status')
-      .in('class_id', classIds);
-    if (error) {
-      console.error('getMyStudents enrolls error:', error.message);
-    } else {
-      (enrolls || []).forEach((e) => {
-        enrolledIds.add(e.student_id);
-        byClass[e.student_id] = byClass[e.student_id] || [];
-        const cls = classes.find((c) => c.id === e.class_id);
-        if (cls) {
-          byClass[e.student_id].push({
-            id: cls.id,
-            title: cls.title || cls.subject || 'Class',
-          });
-        }
-      });
-    }
+  // If the staff has no classes assigned, return an empty array immediately
+  if (classIds.length === 0) {
+    return [];
   }
 
+  // 2. Fetch only the students enrolled in those specific classes
+  const { data: enrolls, error: enrollErr } = await supabaseAdmin
+    .from('student_classes')
+    .select('class_id, student_id, status')
+    .in('class_id', classIds)
+    .eq('status', 'active'); // Only get active enrollments
+
+  if (enrollErr) {
+    console.error('getMyStudents enrolls error:', enrollErr.message);
+    return [];
+  }
+
+  const studentIds = [...new Set((enrolls || []).map((e) => e.student_id))];
+  
+  if (studentIds.length === 0) {
+    return [];
+  }
+
+  // 3. Fetch the student profiles for the enrolled IDs
   const { data: allStudents, error: sErr } = await supabaseAdmin
     .from('students')
     .select(
       'id, user_id, student_id, full_name, status, academic_year, user:users ( id, email, phone, avatar_url )'
     )
+    .in('id', studentIds)
     .eq('status', 'active');
+
   if (sErr) {
     console.error('getMyStudents students error:', sErr.message);
     return [];
   }
 
-  const studentIds = (allStudents || []).map((s) => s.id);
+  // 4. Fetch admissions for these students to get track/level info
   const admByStudent = {};
+  const { data: admRows, error: admErr } = await supabaseAdmin
+    .from('admissions')
+    .select('student_id, track_name, regular_class, instrument, course, created_at')
+    .in('student_id', studentIds)
+    .order('created_at', { ascending: false });
 
-  if (studentIds.length > 0) {
-    const { data: admRows, error: admErr } = await supabaseAdmin
-      .from('admissions')
-      .select(
-        'student_id, track_name, regular_class, instrument, course, created_at'
-      )
-      .in('student_id', studentIds)
-      .order('created_at', { ascending: false });
-    if (admErr) {
-      console.error('getMyStudents admissions error:', admErr.message);
-    } else {
-      (admRows || []).forEach((a) => {
-        if (!admByStudent[a.student_id]) admByStudent[a.student_id] = a;
-      });
-    }
+  if (admErr) {
+    console.error('getMyStudents admissions error:', admErr.message);
+  } else {
+    (admRows || []).forEach((a) => {
+      if (!admByStudent[a.student_id]) admByStudent[a.student_id] = a;
+    });
   }
 
-  const seen = new Set();
-  const result = [];
-  const hasCategoryFilter = Boolean(staffCat) || staffLevels.length > 0;
-
-  (allStudents || []).forEach((s) => {
-    const admission = admByStudent[s.id] || null;
-    const isEnrolledInMyClass = enrolledIds.has(s.id);
-
-    let include = isEnrolledInMyClass;
-
-    if (!include && hasCategoryFilter) {
-      include = admissionMatchesStaff(admission, staffCat, staffLevels);
+  // 5. Map the classes the student is enrolled in (for the frontend display)
+  const byClass = {};
+  (enrolls || []).forEach((e) => {
+    byClass[e.student_id] = byClass[e.student_id] || [];
+    const cls = classes.find((c) => c.id === e.class_id);
+    if (cls) {
+      byClass[e.student_id].push({
+        id: cls.id,
+        title: cls.title || cls.subject || 'Class',
+      });
     }
+  });
 
-    if (!include || seen.has(s.id)) return;
-    seen.add(s.id);
-
-    result.push({
+  // 6. Format the final result
+  const result = (allStudents || []).map((s) => {
+    const admission = admByStudent[s.id] || null;
+    return {
       id: s.id,
       user_id: s.user_id,
       student_id: s.student_id,
@@ -162,11 +155,13 @@ async function getMyStudents(staffId) {
       regular_class: admission?.regular_class || null,
       instrument: admission?.instrument || null,
       classes: byClass[s.id] || [],
-    });
+    };
   });
 
   return result;
 }
+
+
 
 // ═══════════════════════════════════════════════════════════════
 // GET /api/staff/me
