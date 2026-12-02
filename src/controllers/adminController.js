@@ -893,20 +893,28 @@ class AdminController {
   async deleteStudent(req, res) {
     try {
       const { studentId } = req.params;
-      const { data: rows } = await supabaseAdmin
+      const { data: rows, error: lookupError } = await supabaseAdmin
         .from('students')
         .select('user_id')
         .eq('id', studentId)
         .limit(1);
+      if (lookupError) throw lookupError;
+      if (!rows?.length) {
+        return res.status(404).json({ error: 'Student not found' });
+      }
+
       const userId = rows?.[0]?.user_id;
 
-      const { error: sErr } = await supabaseAdmin
-        .from('students')
-        .delete()
-        .eq('id', studentId);
-      if (sErr) throw sErr;
-
-      if (userId) await supabaseAdmin.from('users').delete().eq('id', userId);
+      const { error: deleteError } = userId
+        ? await supabaseAdmin.from('users').delete().eq('id', userId)
+        : await supabaseAdmin.from('students').delete().eq('id', studentId);
+      if (deleteError?.code === '23503') {
+        return res.status(409).json({
+          error: 'This student or account has related records and cannot be permanently deleted.',
+          code: 'STUDENT_HAS_RELATED_RECORDS',
+        });
+      }
+      if (deleteError) throw deleteError;
 
       res.json({ success: true, message: 'Student deleted successfully' });
     } catch (error) {
