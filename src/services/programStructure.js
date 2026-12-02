@@ -3,16 +3,16 @@ function canonicalTrackName(value) {
   const normalized = track.toLowerCase();
 
   if (/music|instrument/.test(normalized)) return 'Music';
-  if (/mixed\s*media|regular/.test(normalized)) return 'Mixed Media';
-  if (/academic|mixed/.test(normalized)) return 'Academic';
+  if (/vocational|mixed[\s_-]*media|regular/.test(normalized)) return 'Vocational';
+  if (/academy|academic|mixed/.test(normalized)) return 'Academy';
   return track;
 }
 
 function trackCategory(value) {
   const track = canonicalTrackName(value).toLowerCase();
   if (track === 'music') return 'music';
-  if (track === 'academic') return 'academic';
-  if (track === 'mixed media') return 'mixed_media';
+  if (track === 'academy') return 'academy';
+  if (track === 'vocational') return 'vocational';
   return 'unknown';
 }
 

@@ -55,7 +55,7 @@ class AdmissionController {
       if (trackCategory(trackName) === 'unknown') {
         return res.status(400).json({
           success: false,
-          error: 'Track must be Music, Academic, or Mixed Media',
+          error: 'Track must be Academy, Vocational, or Music',
         });
       }
 

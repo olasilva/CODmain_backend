@@ -7,7 +7,7 @@ const { trackCategory } = require('./programStructure');
  *
  * @param {object} student
  *   {
- *     trackName: 'Regular Track' | 'Music Track' | 'Mixed Track',
+ *     trackName: 'Academy' | 'Vocational' | 'Music',
  *     regularClass: 'Nursery 1' | ... | null,
  *     instrument: 'Piano' | ... | null,
  *   }
@@ -28,8 +28,14 @@ async function findMatchingStaff(student) {
   // Build list of categories that could match
   const candidateCategories = {
     music: ['music'],
-    academic: ['academic', 'mixed'],
-    mixed_media: ['mixed_media', 'regular'],
+    academy: ['academy', 'academic', 'mixed'],
+    vocational: [
+      'vocational',
+      'regular',
+      'mixed_media',
+      'Mixed Media',
+      'Regular',
+    ],
   }[category] || [];
   if (candidateCategories.length === 0) return [];
 

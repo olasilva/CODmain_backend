@@ -100,7 +100,9 @@ async function getMyProgramme(req, res) {
         status: adm.status,
         admissionNumber: adm.admission_number,
         enrolledAt: adm.created_at,
-        description: [adm.course, adm.track_name].filter(Boolean).join(' · '),
+        description: [adm.course, canonicalTrackName(adm.track_name)]
+          .filter(Boolean)
+          .join(' · '),
       },
     });
   } catch (error) {
@@ -846,7 +848,7 @@ async function getPaymentContext(req, res) {
       success: true,
       context: {
         course: adm.course || null,
-        trackName: adm.track_name || null,
+        trackName: canonicalTrackName(adm.track_name) || null,
         formData: adm.form_data || adm.formData || {},
         applicationId: adm.id,
         admissionNumber: adm.admission_number || null,
@@ -1132,45 +1134,21 @@ async function getMyTeachers(req, res) {
     if (staffErr) throw staffErr;
 
     const norm = (s) => String(s || '').toLowerCase().trim();
-
-    const studentTrackRaw = norm(adm?.track_name);
+    const studentTrackType = trackCategory(adm?.track_name);
     const studentLevels = [adm?.regular_class, adm?.instrument].filter(Boolean);
 
-    let studentTrackType = 'unknown';
-    if (studentTrackRaw.includes('mixed')) studentTrackType = 'mixed';
-    else if (studentTrackRaw.includes('regular')) studentTrackType = 'regular';
-    else if (studentTrackRaw.includes('music')) studentTrackType = 'music';
-
-    const MUSIC_KEYWORDS = [
-      'music', 'instrument', 'band', 'orchestr', 'choir',
-      'piano', 'keyboard', 'guitar', 'bass', 'violin', 'cello',
-      'flute', 'sax', 'trumpet', 'drum', 'percussion', 'vocal', 'voice', 'sing',
-    ];
-    const REGULAR_KEYWORDS = [
-      'regular', 'academ', 'primary', 'secondar', 'prim', 'sec',
-      'general', 'nursery', 'jss', 'sss', 'rgl',
-    ];
-
-    const hasAny = (h, list) => list.some((k) => h.includes(k));
-    const catLooksMusic = (c) => hasAny(c, MUSIC_KEYWORDS);
-    const catLooksRegular = (c) => hasAny(c, REGULAR_KEYWORDS);
     const catIsUniversal = (c) =>
       !c ||
-      c === 'mixed' ||
       c === 'both' ||
       c === 'all' ||
       c === 'any' ||
-      c.includes('mixed') ||
       c.includes('general');
 
     const matched = (allStaff || []).filter((s) => {
       const cat = norm(s.staff_category);
       if (catIsUniversal(cat)) return true;
       if (studentTrackType === 'unknown') return true;
-      if (studentTrackType === 'mixed') return true;
-      if (studentTrackType === 'regular') return !catLooksMusic(cat);
-      if (studentTrackType === 'music') return !catLooksRegular(cat);
-      return true;
+      return trackCategory(cat) === studentTrackType;
     });
 
     if (matched.length === 0) {
@@ -1207,7 +1185,7 @@ async function getMyTeachers(req, res) {
       email: t.email,
       avatar_url: t.avatar_url,
       department: t.department,
-      category: t.staff_category,
+      category: canonicalTrackName(t.staff_category),
       levels: t.staff_levels || [],
       lastMessage: byTeacher[t.id]?.lastMessage || null,
       lastMessageAt: byTeacher[t.id]?.lastAt || null,

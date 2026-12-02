@@ -2376,13 +2376,13 @@ class AdminController {
         const newCat = staff_category ? trackCategory(staff_category) : null;
         if (staff_category && newCat === 'unknown') {
           return res.status(400).json({
-            error: 'staff_category must be Music, Academic, or Mixed Media',
+            error: 'staff_category must be Academy, Vocational, or Music',
           });
         }
         updates.staff_category = {
           music: 'music',
-          academic: 'mixed',
-          mixed_media: 'regular',
+          academy: 'academy',
+          vocational: 'vocational',
         }[newCat] || null;
         if (trackCategory(current.staff_category) !== newCat) categoryChanged = true;
       }
