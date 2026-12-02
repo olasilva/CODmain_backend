@@ -106,7 +106,7 @@ class AdmissionController {
       // Check for duplicate application
       const { data: existing, error: existingError } = await supabaseAdmin
         .from('admissions')
-        .select('id, course, track_name')
+        .select('id, course, track_name, status')
         .eq('student_id', student.id)
         .eq('course', course);
       if (existingError) throw existingError;
@@ -116,6 +116,21 @@ class AdmissionController {
       );
 
       if (duplicate) {
+        if (duplicate.status === 'pending') {
+          const { data: studentId, error: studentIdError } =
+            await supabaseAdmin.rpc('generate_student_id', {
+              p_student_id: student.id,
+            });
+          if (studentIdError) throw studentIdError;
+
+          return res.status(200).json({
+            success: true,
+            message: 'Admission was already started',
+            admission: duplicate,
+            studentId,
+          });
+        }
+
         return res.status(409).json({
           success: false,
           error: 'You have already applied for this programme',
