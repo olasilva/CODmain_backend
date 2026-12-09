@@ -770,10 +770,17 @@ class AdminController {
   async updateStudent(req, res) {
     try {
       const { studentId } = req.params;
-      const { fullName, email, phone, status, academic_year } = req.body;
-      const requestedStudentId = req.body.studentIdNumber ?? req.body.student_id;
-      const requestedLevel = req.body.level;
-      const requestedClass = req.body.regular_class ?? req.body.class;
+      const body = req.body || {};
+      const has = (key) => Object.prototype.hasOwnProperty.call(body, key);
+      const value = (...keys) => {
+        const key = keys.find(has);
+        return key === undefined ? undefined : body[key];
+      };
+      const fullName = value('fullName', 'full_name');
+      const email = value('email');
+      const requestedStudentId = value('studentIdNumber', 'student_id');
+      const requestedLevel = value('level');
+      const requestedClass = value('regular_class', 'regularClass', 'class');
       const { data: existingStudent, error: existingStudentError } = await supabaseAdmin
         .from('students')
         .select('id, user_id, student_id')
@@ -798,9 +805,20 @@ class AdminController {
       }
 
       const sUpdates = {};
-      if (fullName !== undefined) sUpdates.full_name = fullName.trim();
+      const uUpdates = {};
+      if (fullName !== undefined) {
+        if (typeof fullName !== 'string' || !fullName.trim()) {
+          return res.status(400).json({ error: 'full_name must be a non-empty string' });
+        }
+        sUpdates.full_name = fullName.trim();
+        uUpdates.full_name = fullName.trim();
+      }
+
+      const status = value('status');
+      const academicYear = value('academic_year', 'academicYear');
       if (status !== undefined) sUpdates.status = status;
-      if (academic_year !== undefined) sUpdates.academic_year = academic_year;
+      if (academicYear !== undefined) sUpdates.academic_year = academicYear;
+
       if (requestedLevel !== undefined) {
         const level = Number(requestedLevel);
         if (!Number.isInteger(level) || level < 0) {
@@ -828,6 +846,42 @@ class AdminController {
         sUpdates.student_id = newStudentId;
       }
 
+      const studentProfileFields = [
+        ['date_of_birth', 'dateOfBirth'],
+        ['nationality', 'nationality'],
+        ['country_of_residence', 'countryOfResidence'],
+        ['emergency_contact', 'emergencyContact'],
+        ['emergency_phone', 'emergencyPhone'],
+      ];
+      for (const [field, alias] of studentProfileFields) {
+        const fieldValue = value(field, alias);
+        if (fieldValue === undefined) continue;
+        if (fieldValue !== null && typeof fieldValue !== 'string') {
+          return res.status(400).json({ error: `${field} must be a string or null` });
+        }
+        sUpdates[field] = fieldValue === null ? null : fieldValue.trim() || null;
+      }
+
+      for (const [field, alias] of [
+        ['phone', 'phone'],
+        ['address', 'address'],
+        ['avatar_url', 'avatarUrl'],
+      ]) {
+        const fieldValue = value(alias, field);
+        if (fieldValue === undefined) continue;
+        if (fieldValue !== null && typeof fieldValue !== 'string') {
+          return res.status(400).json({ error: `${field} must be a string or null` });
+        }
+        uUpdates[field] = fieldValue === null ? null : fieldValue.trim() || null;
+      }
+
+      if (email !== undefined) {
+        if (typeof email !== 'string' || !email.trim()) {
+          return res.status(400).json({ error: 'email must be a non-empty string' });
+        }
+        uUpdates.email = email.trim().toLowerCase();
+      }
+
       if (Object.keys(sUpdates).length > 0) {
         sUpdates.updated_at = new Date().toISOString();
         const { error } = await supabaseAdmin
@@ -847,19 +901,13 @@ class AdminController {
 
       const userId = existingStudent.user_id;
 
-      if (userId) {
-        const uUpdates = {};
-        if (email !== undefined) uUpdates.email = email.trim().toLowerCase();
-        if (phone !== undefined) uUpdates.phone = phone;
-        if (fullName !== undefined) uUpdates.full_name = fullName.trim();
-        if (Object.keys(uUpdates).length > 0) {
-          uUpdates.updated_at = new Date().toISOString();
-          const { error } = await supabaseAdmin
-            .from('users')
-            .update(uUpdates)
-            .eq('id', userId);
-          if (error) throw error;
-        }
+      if (userId && Object.keys(uUpdates).length > 0) {
+        uUpdates.updated_at = new Date().toISOString();
+        const { error } = await supabaseAdmin
+          .from('users')
+          .update(uUpdates)
+          .eq('id', userId);
+        if (error) throw error;
       }
 
       if (
