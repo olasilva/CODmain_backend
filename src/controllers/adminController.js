@@ -1927,31 +1927,21 @@ class AdminController {
 
   async getReports(req, res) {
     try {
-      const sessionId = req.query.sessionId || null;
-      const term = req.query.term ? Number(req.query.term) : null;
+      if (req.query.sessionId != null || req.query.term != null) {
+        return res.status(400).json({
+          error: 'Session and term filters are not supported for reports',
+        });
+      }
 
       let studentsQ = supabaseAdmin
         .from('students')
-        .select(
-          'id, created_at, status, academic_year, level, current_session_id, current_term'
-        );
+        .select('id, created_at, status, academic_year, level');
       let paymentsQ = supabaseAdmin
         .from('payments')
-        .select('amount, status, created_at, session_id, term');
+        .select('amount, status, created_at');
       let admissionsQ = supabaseAdmin
         .from('admissions')
-        .select('status, created_at, session_id, term');
-
-      if (sessionId) {
-        studentsQ = studentsQ.eq('current_session_id', sessionId);
-        paymentsQ = paymentsQ.eq('session_id', sessionId);
-        admissionsQ = admissionsQ.eq('session_id', sessionId);
-      }
-      if (term) {
-        studentsQ = studentsQ.eq('current_term', term);
-        paymentsQ = paymentsQ.eq('term', term);
-        admissionsQ = admissionsQ.eq('term', term);
-      }
+        .select('status, created_at');
 
       const [studentsRes, paymentsRes, admissionsRes] = await Promise.all([
         studentsQ,
@@ -2021,7 +2011,7 @@ class AdminController {
 
       res.json({
         success: true,
-        scope: { sessionId, term },
+        scope: { sessionId: null, term: null },
         stats: {
           totalStudents: students.length,
           totalRevenue,
