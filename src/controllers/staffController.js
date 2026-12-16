@@ -980,7 +980,8 @@ async function submitScores(req, res) {
   try {
     const { studentId } = req.params;
     const staffId = req.user.id;
-    const { session, term, subject, ca1, ca2, exam } = req.body;
+    const { session, term, subject, ca1, ca2, exam, position, in_class } =
+      req.body || {};
 
     if (!session || !term || !subject) {
       return res
@@ -999,13 +1000,14 @@ async function submitScores(req, res) {
     const total = numCA1 + numCA2 + numExam;
     const { grade, remark } = computeGrade(total);
 
-    const { data: existing } = await supabaseAdmin
+    const { data: existing, error: existingError } = await supabaseAdmin
       .from('report_cards')
       .select('*')
       .eq('student_id', studentId)
       .eq('session', session)
       .eq('term', term)
       .limit(1);
+    if (existingError) throw existingError;
 
     let card = existing?.[0] || null;
     let subjects = card?.subjects ? [...card.subjects] : [];
@@ -1019,8 +1021,10 @@ async function submitScores(req, res) {
       total,
       grade,
       remark,
-      position: subjects[idx]?.position || null,
-      in_class: subjects[idx]?.in_class || null,
+      position:
+        position !== undefined ? position : subjects[idx]?.position ?? null,
+      in_class:
+        in_class !== undefined ? in_class : subjects[idx]?.in_class ?? null,
     };
 
     if (idx >= 0) subjects[idx] = newRow;
@@ -1043,6 +1047,7 @@ async function submitScores(req, res) {
       overall_percentage: overallPercentage,
       overall_grade: overallGrade,
       status: 'draft',
+      submitted_at: null,
       entered_by: staffId,
       updated_at: new Date().toISOString(),
     };
@@ -1063,10 +1068,74 @@ async function submitScores(req, res) {
   }
 }
 
+async function upsertStaffReportCard(req, res) {
+  try {
+    const { studentId } = req.params;
+    const body = req.body || {};
+    const { session, term } = body;
+
+    if (!session || !term) {
+      return res.status(400).json({ error: 'session and term are required' });
+    }
+    if (body.subjects !== undefined && !Array.isArray(body.subjects)) {
+      return res.status(400).json({ error: 'subjects must be an array' });
+    }
+
+    const myStudents = await getMyStudents(req.user.id);
+    if (!myStudents.find((student) => student.id === studentId)) {
+      return res.status(403).json({ error: 'Student is not in your classes' });
+    }
+
+    const serverManagedFields = new Set([
+      'id',
+      'student_id',
+      'created_at',
+      'updated_at',
+      'entered_by',
+      'submitted_at',
+      'status',
+      'approved_by',
+      'approved_at',
+      'verified_by',
+      'verified_at',
+      'reviewed_by',
+      'reviewed_at',
+    ]);
+    const reportCardFields = Object.fromEntries(
+      Object.entries(body).filter(
+        ([key]) => !serverManagedFields.has(key) && !key.startsWith('admin_')
+      )
+    );
+    const now = new Date().toISOString();
+    const payload = {
+      ...reportCardFields,
+      student_id: studentId,
+      entered_by: req.user.id,
+      status: 'draft',
+      submitted_at: null,
+      updated_at: now,
+    };
+
+    const { data, error } = await supabaseAdmin
+      .from('report_cards')
+      .upsert([payload], { onConflict: 'student_id,session,term' })
+      .select()
+      .single();
+    if (error) throw error;
+
+    res.json({ success: true, reportCard: data });
+  } catch (err) {
+    console.error('❌ staff upsertReportCard:', err.message);
+    res
+      .status(500)
+      .json({ error: 'Failed to save report card', details: err.message });
+  }
+}
+
 async function submitResults(req, res) {
   try {
     const { studentId } = req.params;
-    const { session, term } = req.body;
+    const { session, term } = req.body || {};
 
     if (!session || !term) {
       return res.status(400).json({ error: 'session and term are required' });
@@ -1088,8 +1157,13 @@ async function submitResults(req, res) {
       .eq('session', session)
       .eq('term', term)
       .select()
-      .single();
+      .maybeSingle();
     if (error) throw error;
+    if (!data) {
+      return res.status(404).json({
+        error: 'Report card not found; save the report card before submitting',
+      });
+    }
 
     res.json({ success: true, reportCard: data });
   } catch (err) {
@@ -1405,6 +1479,7 @@ module.exports = {
   endSession,
   getStaffSessions,
   submitScores,
+  upsertStaffReportCard,
   submitResults,
   getAssignments,
   createAssignment,

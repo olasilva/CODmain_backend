@@ -18,6 +18,10 @@ router.get('/students/:studentId', staffController.getStudentDetails);
 
 // ─── Results entry ───
 router.post('/students/:studentId/scores', staffController.submitScores);
+router.post(
+  '/students/:studentId/report-cards',
+  staffController.upsertStaffReportCard
+);
 router.post('/students/:studentId/submit-results', staffController.submitResults);
 
 // ─── Assignments ───
