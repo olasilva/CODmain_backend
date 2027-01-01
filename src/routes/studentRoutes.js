@@ -49,6 +49,7 @@ router.get('/results/:resultId', authenticateToken, studentController.getResultD
 
 // ─── Payments ───
 router.get('/payments', authenticateToken, studentController.getPayments);
+router.get('/payments/:paymentId/receipt', authenticateToken, studentController.getPaymentReceipt);
 router.get('/payments/:paymentId', authenticateToken, studentController.getPaymentDetails);
 
 // ─── Notifications ───

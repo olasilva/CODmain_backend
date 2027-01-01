@@ -826,11 +826,18 @@ async function getPayments(req, res) {
     if (!student)
       return res.status(404).json({ error: 'Student record not found' });
 
-    const { data: payments, error } = await supabaseAdmin
+    const requestedSession = String(req.query.session || req.query.academic_session || '').trim();
+    let query = supabaseAdmin
       .from('payments')
       .select('*')
       .eq('student_id', student.id)
       .order('created_at', { ascending: false });
+
+    if (requestedSession) {
+      query = query.eq('academic_session', requestedSession);
+    }
+
+    const { data: payments, error } = await query;
     if (error) throw error;
 
     const totalPaid =
@@ -844,6 +851,9 @@ async function getPayments(req, res) {
 
     res.json({
       payments: payments || [],
+      receipts: (payments || [])
+        .filter((payment) => payment.status === 'completed')
+        .map((payment) => buildPaymentReceipt(payment, student)),
       summary: {
         total_paid: totalPaid,
         total_pending: totalPending,
@@ -855,6 +865,61 @@ async function getPayments(req, res) {
     res
       .status(500)
       .json({ error: 'Failed to fetch payments', details: error.message });
+  }
+}
+
+function buildPaymentReceipt(payment, student) {
+  return {
+    receipt_number:
+      payment.receipt_number || payment.reference || payment.payment_id,
+    academic_session: payment.academic_session || null,
+    student: {
+      id: student.id,
+      student_id: student.student_id || null,
+      full_name: student.full_name || null,
+    },
+    amount: Number(payment.amount || 0),
+    currency: payment.currency || 'NGN',
+    payment_date: payment.payment_date || payment.created_at || null,
+    payment_type: payment.payment_type || null,
+    plan: payment.plan || null,
+    description: payment.description || 'School fees',
+    reference: payment.reference || payment.payment_id || null,
+    status: payment.status,
+  };
+}
+
+async function getPaymentReceipt(req, res) {
+  try {
+    const { paymentId } = req.params;
+    const student = await ensureStudent(req);
+    if (!student) {
+      return res.status(404).json({ error: 'Student record not found' });
+    }
+
+    const { data: rows, error } = await supabaseAdmin
+      .from('payments')
+      .select('*')
+      .eq('id', paymentId)
+      .eq('student_id', student.id)
+      .eq('status', 'completed')
+      .limit(1);
+    if (error) throw error;
+
+    const payment = rows?.[0];
+    if (!payment) {
+      return res.status(404).json({ error: 'Paid receipt not found' });
+    }
+
+    res.json({
+      success: true,
+      receipt: buildPaymentReceipt(payment, student),
+    });
+  } catch (error) {
+    console.error('Get payment receipt error:', error);
+    res
+      .status(500)
+      .json({ error: 'Failed to fetch receipt', details: error.message });
   }
 }
 
@@ -1603,6 +1668,7 @@ module.exports = {
   downloadResult,
   getPayments,
   getPaymentDetails,
+  getPaymentReceipt,
   getPaymentContext,
   getMyFees,
   getMyAttendance,

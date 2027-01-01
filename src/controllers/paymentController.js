@@ -155,6 +155,8 @@ async function submitBankTransfer(req, res) {
       transferDate,    // YYYY-MM-DD (optional)
       proofUrl,        // uploaded receipt URL (optional)
       notes,           // free-form note (optional)
+      academicSession,
+      session,
     } = req.body || {};
 
     // ── Validate amount ──
@@ -236,6 +238,7 @@ async function submitBankTransfer(req, res) {
       description:
         [course, trackName].filter(Boolean).join(' · ') ||
         'School fees (bank transfer)',
+      academic_session: academicSession || session || null,
       status: 'pending',
       created_at: now,
       updated_at: now,
@@ -272,6 +275,7 @@ async function submitBankTransfer(req, res) {
         description:
           [course, trackName].filter(Boolean).join(' · ') ||
           'School fees (bank transfer)',
+        academic_session: academicSession || session || null,
         status: 'pending',
         created_at: now,
       };
@@ -572,6 +576,8 @@ async function createInvoice(studentId, paymentRow) {
         student_id: studentId,
         payment_id: paymentRow.payment_id,
         invoice_number: invoiceNumber,
+        receipt_number: paymentRow.receipt_number || paymentRow.reference || paymentRow.payment_id,
+        academic_session: paymentRow.academic_session || null,
         amount: paymentRow.amount,
         status: 'paid',
         items: [
