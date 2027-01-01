@@ -968,12 +968,12 @@ async function getStaffSessions(req, res) {
 // SCORES / RESULTS
 // ═══════════════════════════════════════════════════════════════
 function computeGrade(total) {
-  if (total >= 80) return { grade: 'A', remark: 'Distinction' };
-  if (total >= 70) return { grade: 'B1', remark: 'Excellent' };
-  if (total >= 60) return { grade: 'B2', remark: 'Very Good' };
-  if (total >= 50) return { grade: 'C', remark: 'Good' };
-  if (total >= 40) return { grade: 'D', remark: 'Fair' };
-  return { grade: 'F', remark: 'Fail' };
+  if (total >= 80) return { grade: 'A', remark: 'Excellent' };
+  if (total >= 70) return { grade: 'B1', remark: 'Very Good' };
+  if (total >= 60) return { grade: 'B2', remark: 'Good' };
+  if (total >= 50) return { grade: 'C', remark: 'Fair' };
+  if (total >= 40) return { grade: 'D', remark: 'Pass' };
+  return { grade: 'F', remark: 'Needs Improvement' };
 }
 
 const SERVER_MANAGED_REPORT_FIELDS = new Set([
@@ -1022,11 +1022,25 @@ async function upsertReportCardSafely(payload) {
 }
 
 function buildStaffReportFields(body = {}) {
-  return Object.fromEntries(
+  const fields = Object.fromEntries(
     Object.entries(body).filter(
       ([key]) => !SERVER_MANAGED_REPORT_FIELDS.has(key) && !key.startsWith('admin_')
     )
   );
+
+  if (Array.isArray(fields.subjects)) {
+    fields.subjects = fields.subjects.map((subject) => {
+      const total = Number(subject.total) || 0;
+      return {
+        ...subject,
+        position: null,
+        grade: computeGrade(total).grade,
+        remark: computeGrade(total).remark,
+      };
+    });
+  }
+
+  return fields;
 }
 
 async function submitScores(req, res) {
@@ -1040,9 +1054,7 @@ async function submitScores(req, res) {
       ca1,
       ca2,
       exam,
-      position,
       in_class,
-      remark: rawRemark,
     } = req.body || {};
 
     if (!session || !term || !subject) {
@@ -1061,10 +1073,7 @@ async function submitScores(req, res) {
     const numExam = Number(exam) || 0;
     const total = numCA1 + numCA2 + numExam;
     const computed = computeGrade(total);
-    const remark =
-      typeof rawRemark === 'string' && rawRemark.trim()
-        ? rawRemark.trim()
-        : computed.remark;
+    const remark = computed.remark;
     const grade = computed.grade;
 
     const { data: existing, error: existingError } = await supabaseAdmin
@@ -1088,10 +1097,7 @@ async function submitScores(req, res) {
       total,
       grade,
       remark,
-      position:
-        position !== undefined && position !== ''
-          ? Number(position)
-          : subjects[idx]?.position ?? null,
+      position: null,
       in_class:
         in_class !== undefined && in_class !== ''
           ? Number(in_class)
