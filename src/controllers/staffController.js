@@ -976,12 +976,74 @@ function computeGrade(total) {
   return { grade: 'F', remark: 'Fail' };
 }
 
+const SERVER_MANAGED_REPORT_FIELDS = new Set([
+  'id',
+  'student_id',
+  'created_at',
+  'updated_at',
+  'entered_by',
+  'submitted_at',
+  'status',
+  'approved_by',
+  'approved_at',
+  'verified_by',
+  'verified_at',
+  'reviewed_by',
+  'reviewed_at',
+  'head_teacher',
+  'head_teacher_remark',
+]);
+
+async function upsertReportCardSafely(payload) {
+  const cleanPayload = { ...payload };
+  delete cleanPayload.student;
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const { data, error } = await supabaseAdmin
+      .from('report_cards')
+      .upsert([cleanPayload], { onConflict: 'student_id,session,term' })
+      .select()
+      .single();
+
+    if (!error) return data;
+
+    const match =
+      error.message?.match(/Could not find the '([^']+)' column/i) ||
+      error.details?.match(/Could not find the '([^']+)' column/i);
+    if (match && match[1] && Object.prototype.hasOwnProperty.call(cleanPayload, match[1])) {
+      delete cleanPayload[match[1]];
+      continue;
+    }
+
+    throw error;
+  }
+
+  throw new Error('Failed to save report card due to schema mismatch');
+}
+
+function buildStaffReportFields(body = {}) {
+  return Object.fromEntries(
+    Object.entries(body).filter(
+      ([key]) => !SERVER_MANAGED_REPORT_FIELDS.has(key) && !key.startsWith('admin_')
+    )
+  );
+}
+
 async function submitScores(req, res) {
   try {
     const { studentId } = req.params;
     const staffId = req.user.id;
-    const { session, term, subject, ca1, ca2, exam, position, in_class } =
-      req.body || {};
+    const {
+      session,
+      term,
+      subject,
+      ca1,
+      ca2,
+      exam,
+      position,
+      in_class,
+      remark: rawRemark,
+    } = req.body || {};
 
     if (!session || !term || !subject) {
       return res
@@ -998,7 +1060,12 @@ async function submitScores(req, res) {
     const numCA2 = Number(ca2) || 0;
     const numExam = Number(exam) || 0;
     const total = numCA1 + numCA2 + numExam;
-    const { grade, remark } = computeGrade(total);
+    const computed = computeGrade(total);
+    const remark =
+      typeof rawRemark === 'string' && rawRemark.trim()
+        ? rawRemark.trim()
+        : computed.remark;
+    const grade = computed.grade;
 
     const { data: existing, error: existingError } = await supabaseAdmin
       .from('report_cards')
@@ -1022,9 +1089,13 @@ async function submitScores(req, res) {
       grade,
       remark,
       position:
-        position !== undefined ? position : subjects[idx]?.position ?? null,
+        position !== undefined && position !== ''
+          ? Number(position)
+          : subjects[idx]?.position ?? null,
       in_class:
-        in_class !== undefined ? in_class : subjects[idx]?.in_class ?? null,
+        in_class !== undefined && in_class !== ''
+          ? Number(in_class)
+          : subjects[idx]?.in_class ?? null,
     };
 
     if (idx >= 0) subjects[idx] = newRow;
@@ -1038,6 +1109,7 @@ async function submitScores(req, res) {
     const overallGrade = computeGrade(overallPercentage).grade;
 
     const payload = {
+      ...(card || {}),
       student_id: studentId,
       session,
       term,
@@ -1051,13 +1123,10 @@ async function submitScores(req, res) {
       entered_by: staffId,
       updated_at: new Date().toISOString(),
     };
+    delete payload.id;
+    delete payload.created_at;
 
-    const { data: saved, error } = await supabaseAdmin
-      .from('report_cards')
-      .upsert([payload], { onConflict: 'student_id,session,term' })
-      .select()
-      .single();
-    if (error) throw error;
+    const saved = await upsertReportCardSafely(payload);
 
     res.json({ success: true, reportCard: saved });
   } catch (err) {
@@ -1086,28 +1155,20 @@ async function upsertStaffReportCard(req, res) {
       return res.status(403).json({ error: 'Student is not in your classes' });
     }
 
-    const serverManagedFields = new Set([
-      'id',
-      'student_id',
-      'created_at',
-      'updated_at',
-      'entered_by',
-      'submitted_at',
-      'status',
-      'approved_by',
-      'approved_at',
-      'verified_by',
-      'verified_at',
-      'reviewed_by',
-      'reviewed_at',
-    ]);
-    const reportCardFields = Object.fromEntries(
-      Object.entries(body).filter(
-        ([key]) => !serverManagedFields.has(key) && !key.startsWith('admin_')
-      )
-    );
+    const { data: existingRows, error: existingErr } = await supabaseAdmin
+      .from('report_cards')
+      .select('*')
+      .eq('student_id', studentId)
+      .eq('session', session)
+      .eq('term', term)
+      .limit(1);
+    if (existingErr) throw existingErr;
+    const existing = existingRows?.[0] || null;
+
+    const reportCardFields = buildStaffReportFields(body);
     const now = new Date().toISOString();
     const payload = {
+      ...(existing || {}),
       ...reportCardFields,
       student_id: studentId,
       entered_by: req.user.id,
@@ -1115,13 +1176,10 @@ async function upsertStaffReportCard(req, res) {
       submitted_at: null,
       updated_at: now,
     };
+    delete payload.id;
+    delete payload.created_at;
 
-    const { data, error } = await supabaseAdmin
-      .from('report_cards')
-      .upsert([payload], { onConflict: 'student_id,session,term' })
-      .select()
-      .single();
-    if (error) throw error;
+    const data = await upsertReportCardSafely(payload);
 
     res.json({ success: true, reportCard: data });
   } catch (err) {
@@ -1135,10 +1193,14 @@ async function upsertStaffReportCard(req, res) {
 async function submitResults(req, res) {
   try {
     const { studentId } = req.params;
-    const { session, term } = req.body || {};
+    const body = req.body || {};
+    const { session, term } = body;
 
     if (!session || !term) {
       return res.status(400).json({ error: 'session and term are required' });
+    }
+    if (body.subjects !== undefined && !Array.isArray(body.subjects)) {
+      return res.status(400).json({ error: 'subjects must be an array' });
     }
 
     const myStudents = await getMyStudents(req.user.id);
@@ -1146,31 +1208,163 @@ async function submitResults(req, res) {
       return res.status(403).json({ error: 'Student is not in your classes' });
     }
 
-    const { data, error } = await supabaseAdmin
+    const { data: existingRows, error: existingErr } = await supabaseAdmin
       .from('report_cards')
-      .update({
-        status: 'submitted',
-        submitted_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
+      .select('*')
       .eq('student_id', studentId)
       .eq('session', session)
       .eq('term', term)
-      .select()
-      .maybeSingle();
-    if (error) throw error;
-    if (!data) {
+      .limit(1);
+    if (existingErr) throw existingErr;
+    const existing = existingRows?.[0] || null;
+
+    const hasSubjectsInBody = Array.isArray(body.subjects) && body.subjects.length > 0;
+    if (!existing && !hasSubjectsInBody) {
       return res.status(404).json({
-        error: 'Report card not found; save the report card before submitting',
+        error: 'Report card not found; save at least one subject score before submitting',
       });
     }
 
-    res.json({ success: true, reportCard: data });
+    const reportCardFields = buildStaffReportFields(body);
+    const now = new Date().toISOString();
+    const parsedSubDate =
+      body.submission_date && !Number.isNaN(new Date(body.submission_date).getTime())
+        ? new Date(body.submission_date).toISOString()
+        : null;
+
+    const payload = {
+      ...(existing || {}),
+      ...reportCardFields,
+      student_id: studentId,
+      session,
+      term,
+      entered_by: existing?.entered_by || req.user.id,
+      status: 'submitted',
+      submitted_at: parsedSubDate || now,
+      updated_at: now,
+    };
+    delete payload.id;
+    delete payload.created_at;
+
+    const data = await upsertReportCardSafely(payload);
+
+    res.json({
+      success: true,
+      message: 'Results submitted to admin.',
+      reportCard: data,
+    });
   } catch (err) {
     console.error('❌ staff submitResults:', err.message);
     res
       .status(500)
       .json({ error: 'Failed to submit results', details: err.message });
+  }
+}
+
+async function uploadResultFile(req, res) {
+  try {
+    const { studentId } = req.params;
+    const { session, term } = req.body || {};
+    const file = Array.isArray(req.files?.file)
+      ? req.files.file[0]
+      : req.files?.file;
+
+    if (!session || !term) {
+      return res.status(400).json({ error: 'session and term are required' });
+    }
+    if (!file) {
+      return res.status(400).json({ error: 'No result file uploaded' });
+    }
+
+    const allowedTypes = [
+      'application/pdf',
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    ];
+    if (!allowedTypes.includes(file.mimetype)) {
+      return res.status(400).json({
+        error: 'Invalid file type. Use PDF, JPG, PNG, or WEBP.',
+      });
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      return res.status(400).json({ error: 'File too large. Max 5 MB.' });
+    }
+
+    const myStudents = await getMyStudents(req.user.id);
+    if (!myStudents.find((student) => student.id === studentId)) {
+      return res.status(403).json({ error: 'Student is not in your classes' });
+    }
+
+    const [{ data: studentRows, error: studentError }, { data: admissionRows }] =
+      await Promise.all([
+        supabaseAdmin
+          .from('students')
+          .select('id, student_id, full_name, academic_year, level')
+          .eq('id', studentId)
+          .limit(1),
+        supabaseAdmin
+          .from('admissions')
+          .select('course, track_name, regular_class')
+          .eq('student_id', studentId)
+          .order('created_at', { ascending: false })
+          .limit(1),
+      ]);
+    if (studentError) throw studentError;
+
+    const student = studentRows?.[0];
+    if (!student) {
+      return res.status(404).json({ error: 'Student not found' });
+    }
+
+    const safeSession = String(session).replace(/[^a-z0-9_-]/gi, '_');
+    const safeTerm = String(term).replace(/[^a-z0-9_-]/gi, '_');
+    const ext =
+      String(file.name || '').split('.').pop()?.toLowerCase() || 'pdf';
+    const storagePath = `results/${studentId}/${safeSession}-${safeTerm}-${Date.now()}.${ext}`;
+
+    const { error: uploadError } = await supabaseAdmin.storage
+      .from('report-results')
+      .upload(storagePath, file.data, {
+        contentType: file.mimetype,
+        upsert: false,
+      });
+    if (uploadError) throw uploadError;
+
+    const snapshot = {
+      ...student,
+      programme: admissionRows?.[0]?.course || null,
+      track: admissionRows?.[0]?.track_name || null,
+      class: admissionRows?.[0]?.regular_class || null,
+    };
+    const now = new Date().toISOString();
+    const payload = {
+      student_id: studentId,
+      session,
+      term,
+      result_file_path: storagePath,
+      result_file_name: file.name,
+      result_file_type: file.mimetype,
+      result_file_size: file.size,
+      result_student_snapshot: snapshot,
+      entered_by: req.user.id,
+      status: 'draft',
+      submitted_at: null,
+      updated_at: now,
+    };
+
+    const reportCard = await upsertReportCardSafely(payload);
+    res.status(201).json({
+      success: true,
+      message: 'Result uploaded. Complete the remaining fields before submission.',
+      reportCard,
+      student: snapshot,
+    });
+  } catch (err) {
+    console.error('❌ staff uploadResultFile:', err.message);
+    res
+      .status(500)
+      .json({ error: 'Failed to upload result', details: err.message });
   }
 }
 
@@ -1481,6 +1675,7 @@ module.exports = {
   submitScores,
   upsertStaffReportCard,
   submitResults,
+  uploadResultFile,
   getAssignments,
   createAssignment,
   getConversation,

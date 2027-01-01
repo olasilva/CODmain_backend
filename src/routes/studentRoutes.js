@@ -44,6 +44,7 @@ router.get('/sessions', authenticateToken, studentController.getStudentSessions)
 
 // ─── Results ───
 router.get('/results', authenticateToken, studentController.getResults);
+router.get('/results/:resultId/download', authenticateToken, studentController.downloadResult);
 router.get('/results/:resultId', authenticateToken, studentController.getResultDetails);
 
 // ─── Payments ───

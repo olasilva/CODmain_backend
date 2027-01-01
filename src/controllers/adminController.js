@@ -95,6 +95,33 @@ function formatAdminPayment(payment) {
   };
 }
 
+async function upsertReportCardSafely(payload) {
+  const cleanPayload = { ...payload };
+  delete cleanPayload.student;
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const { data, error } = await supabaseAdmin
+      .from('report_cards')
+      .upsert([cleanPayload], { onConflict: 'student_id,session,term' })
+      .select()
+      .single();
+
+    if (!error) return data;
+
+    const match =
+      error.message?.match(/Could not find the '([^']+)' column/i) ||
+      error.details?.match(/Could not find the '([^']+)' column/i);
+    if (match && match[1] && Object.prototype.hasOwnProperty.call(cleanPayload, match[1])) {
+      delete cleanPayload[match[1]];
+      continue;
+    }
+
+    throw error;
+  }
+
+  throw new Error('Failed to save report card due to schema mismatch');
+}
+
 function generateTempPassword() {
   const words = [
     'Tiger', 'River', 'Lion', 'Eagle', 'Ocean', 'Sunset',
@@ -262,9 +289,14 @@ class AdminController {
           if (row.class) classMap[row.student_id].push(row.class);
         });
         (rcRes.data || []).forEach((rc) => {
-          rcMap[rc.student_id] = rcMap[rc.student_id] || { total: 0, submitted: 0 };
+          rcMap[rc.student_id] = rcMap[rc.student_id] || {
+            total: 0,
+            submitted: 0,
+            published: 0,
+          };
           rcMap[rc.student_id].total += 1;
           if (rc.status === 'submitted') rcMap[rc.student_id].submitted += 1;
+          if (rc.status === 'published') rcMap[rc.student_id].published += 1;
         });
       }
 
@@ -277,7 +309,7 @@ class AdminController {
           .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
         const adm = admMap[s.id];
         const classes = classMap[s.id] || [];
-        const rc = rcMap[s.id] || { total: 0, submitted: 0 };
+        const rc = rcMap[s.id] || { total: 0, submitted: 0, published: 0 };
 
         const instructors = [
           ...new Map(
@@ -2036,6 +2068,46 @@ class AdminController {
   // REPORT CARDS
   // ═══════════════════════════════════════════════════════════
 
+  async getPendingReportCards(req, res) {
+    try {
+      const { data, error } = await supabaseAdmin
+        .from('report_cards')
+        .select('*')
+        .eq('status', 'submitted')
+        .order('submitted_at', { ascending: true });
+      if (error) throw error;
+
+      const studentIds = [
+        ...new Set((data || []).map((card) => card.student_id).filter(Boolean)),
+      ];
+      let studentsById = {};
+
+      if (studentIds.length > 0) {
+        const { data: studentRows, error: studentError } = await supabaseAdmin
+          .from('students')
+          .select('id, student_id, full_name, academic_year, level')
+          .in('id', studentIds);
+        if (studentError) throw studentError;
+        studentsById = Object.fromEntries(
+          (studentRows || []).map((student) => [student.id, student])
+        );
+      }
+
+      const reportCards = (data || []).map((card) => ({
+        ...card,
+        student:
+          card.result_student_snapshot || studentsById[card.student_id] || null,
+      }));
+      res.json({ success: true, reportCards });
+    } catch (error) {
+      console.error('❌ Get pending report cards error:', error.message);
+      res.status(500).json({
+        error: 'Failed to fetch pending report cards',
+        details: error.message,
+      });
+    }
+  }
+
   async getStudentReportCards(req, res) {
     try {
       const { studentId } = req.params;
@@ -2102,7 +2174,7 @@ class AdminController {
   async upsertReportCard(req, res) {
     try {
       const { studentId } = req.params;
-      const body = req.body || {};
+      const { student: _ignoredStudent, ...body } = req.body || {};
       if (!body.session || !body.term) {
         return res
           .status(400)
@@ -2114,18 +2186,146 @@ class AdminController {
         student_id: studentId,
         updated_at: new Date().toISOString(),
       };
+      delete payload.id;
+      delete payload.created_at;
 
-      const { data, error } = await supabaseAdmin
-        .from('report_cards')
-        .upsert([payload], { onConflict: 'student_id,session,term' })
-        .select()
-        .single();
-      if (error) throw error;
+      const data = await upsertReportCardSafely(payload);
       res.json({ success: true, reportCard: data });
     } catch (error) {
       console.error('❌ Upsert report card error:', error.message);
       res.status(500).json({
         error: 'Failed to save report card',
+        details: error.message,
+      });
+    }
+  }
+
+  async publishReportCard(req, res) {
+    try {
+      const { studentId } = req.params;
+      const {
+        student: _ignoredStudent,
+        id: _ignoredId,
+        created_at: _ignoredCreatedAt,
+        updated_at: _ignoredUpdatedAt,
+        status: _ignoredStatus,
+        session,
+        term,
+        ...updates
+      } = req.body || {};
+
+      if (!session || !term) {
+        return res
+          .status(400)
+          .json({ error: 'Session and term are required' });
+      }
+
+      const { data: sRows, error: studentErr } = await supabaseAdmin
+        .from('students')
+        .select('id, student_id, user_id, full_name, user:users ( email, avatar_url )')
+        .eq('id', studentId)
+        .limit(1);
+      if (studentErr) throw studentErr;
+      const student = sRows?.[0];
+      if (!student) {
+        return res.status(404).json({ error: 'Student not found' });
+      }
+
+      const { data: existingRows, error: fetchErr } = await supabaseAdmin
+        .from('report_cards')
+        .select('*')
+        .eq('student_id', studentId)
+        .eq('session', session)
+        .eq('term', term)
+        .limit(1);
+      if (fetchErr) throw fetchErr;
+      const existing = existingRows?.[0] || null;
+
+      if (!existing && !Array.isArray(updates.subjects)) {
+        return res.status(404).json({
+          error: 'Report card not found for this session and term. Save scores first.',
+        });
+      }
+
+      const now = new Date().toISOString();
+      const payload = {
+        ...(existing || {}),
+        ...updates,
+        student_id: studentId,
+        session,
+        term,
+        status: 'published',
+        submitted_at: existing?.submitted_at || updates.submitted_at || now,
+        updated_at: now,
+      };
+      delete payload.id;
+      delete payload.created_at;
+
+      const data = await upsertReportCardSafely(payload);
+
+      try {
+        const notificationController = require('./notificationController');
+        await notificationController.pushNotification({
+          studentId: student.id,
+          title: `${term} Result Published`,
+          message: `Your ${term} (${session}) report card is now available on your dashboard.`,
+          type: 'grade',
+          link: `/student/results?session=${encodeURIComponent(session)}&term=${encodeURIComponent(term)}`,
+        });
+      } catch (notificationError) {
+        console.warn('Result publish notification failed:', notificationError.message);
+      }
+
+      res.json({
+        success: true,
+        message: 'Result sent to student dashboard.',
+        reportCard: { ...data, student },
+      });
+    } catch (error) {
+      console.error('❌ Publish report card error:', error.message);
+      res.status(500).json({
+        error: 'Failed to send result to student dashboard',
+        details: error.message,
+      });
+    }
+  }
+
+  async unpublishReportCard(req, res) {
+    try {
+      const { studentId } = req.params;
+      const { session, term } = req.body || {};
+
+      if (!session || !term) {
+        return res
+          .status(400)
+          .json({ error: 'Session and term are required' });
+      }
+
+      const { data, error } = await supabaseAdmin
+        .from('report_cards')
+        .update({
+          status: 'submitted',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('student_id', studentId)
+        .eq('session', session)
+        .eq('term', term)
+        .select()
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) {
+        return res.status(404).json({ error: 'Report card not found' });
+      }
+
+      res.json({
+        success: true,
+        message: 'Result recalled from student dashboard.',
+        reportCard: data,
+      });
+    } catch (error) {
+      console.error('❌ Unpublish report card error:', error.message);
+      res.status(500).json({
+        error: 'Failed to recall result',
         details: error.message,
       });
     }

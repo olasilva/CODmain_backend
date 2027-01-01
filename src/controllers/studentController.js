@@ -666,12 +666,43 @@ async function getResults(req, res) {
       .from('report_cards')
       .select('*')
       .eq('student_id', student.id)
+      .eq('status', 'published')
       .order('session', { ascending: false })
       .order('term', { ascending: false });
 
-    if (!rcErr && reportCards && reportCards.length > 0) {
+    if (!rcErr) {
+      const [{ data: studentDetailRows }, { data: admissionRows }] =
+        await Promise.all([
+          supabaseAdmin
+            .from('students')
+            .select(
+              'id, student_id, full_name, academic_year, level, user:users ( email, avatar_url )'
+            )
+            .eq('id', student.id)
+            .limit(1),
+          supabaseAdmin
+            .from('admissions')
+            .select('course, track_name, regular_class')
+            .eq('student_id', student.id)
+            .order('created_at', { ascending: false })
+            .limit(1),
+        ]);
+
+      const studentDetail = studentDetailRows?.[0] || student;
+      const latestAdmission = admissionRows?.[0] || null;
+      const enrichedStudent = {
+        ...studentDetail,
+        regular_class: latestAdmission?.regular_class || null,
+        programme: latestAdmission?.course || null,
+      };
+
+      const enrichedCards = (reportCards || []).map((card) => ({
+        ...card,
+        student: enrichedStudent,
+      }));
+
       return res.json({
-        results: reportCards,
+        results: enrichedCards,
         overall_gpa: null,
         total_credits: 0,
         source: 'report_cards',
@@ -721,6 +752,7 @@ async function getResultDetails(req, res) {
       .select('*')
       .eq('id', resultId)
       .eq('student_id', student.id)
+      .eq('status', 'published')
       .limit(1);
     if (rcRows?.[0]) return res.json(rcRows[0]);
 
@@ -740,6 +772,50 @@ async function getResultDetails(req, res) {
     res
       .status(500)
       .json({ error: 'Failed to fetch result details', details: error.message });
+  }
+}
+
+async function downloadResult(req, res) {
+  try {
+    const { resultId } = req.params;
+    const student = await ensureStudent(req);
+    if (!student) {
+      return res.status(404).json({ error: 'Student record not found' });
+    }
+
+    const { data: rows, error } = await supabaseAdmin
+      .from('report_cards')
+      .select('id, result_file_path, result_file_name, status')
+      .eq('id', resultId)
+      .eq('student_id', student.id)
+      .eq('status', 'published')
+      .limit(1);
+    if (error) throw error;
+
+    const card = rows?.[0];
+    if (!card) {
+      return res.status(404).json({ error: 'Published result not found' });
+    }
+    if (!card.result_file_path) {
+      return res.status(404).json({ error: 'No downloadable file is attached' });
+    }
+
+    const { data: signed, error: signedError } = await supabaseAdmin.storage
+      .from('report-results')
+      .createSignedUrl(card.result_file_path, 60 * 60);
+    if (signedError) throw signedError;
+
+    res.json({
+      success: true,
+      download_url: signed.signedUrl,
+      file_name: card.result_file_name || 'result.pdf',
+      expires_in: 3600,
+    });
+  } catch (error) {
+    console.error('Download result error:', error);
+    res
+      .status(500)
+      .json({ error: 'Failed to create result download', details: error.message });
   }
 }
 
@@ -1524,6 +1600,7 @@ module.exports = {
   getStudentSessions,
   getResults,
   getResultDetails,
+  downloadResult,
   getPayments,
   getPaymentDetails,
   getPaymentContext,

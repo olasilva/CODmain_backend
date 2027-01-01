@@ -51,9 +51,12 @@ router.delete('/students/:studentId', adminController.deleteStudent);
 // ═══════════════════════════════════════════════════════════════
 // Report cards
 // ═══════════════════════════════════════════════════════════════
+router.get('/report-cards/pending', adminController.getPendingReportCards);
 router.get('/students/:studentId/report-cards', adminController.getStudentReportCards);
 router.get('/students/:studentId/report-cards/:session/:term', adminController.getReportCard);
 router.post('/students/:studentId/report-cards', adminController.upsertReportCard);
+router.post('/students/:studentId/report-cards/publish', adminController.publishReportCard);
+router.post('/students/:studentId/report-cards/unpublish', adminController.unpublishReportCard);
 
 // ═══════════════════════════════════════════════════════════════
 // Programmes

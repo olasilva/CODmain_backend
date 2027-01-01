@@ -23,6 +23,7 @@ router.post(
   staffController.upsertStaffReportCard
 );
 router.post('/students/:studentId/submit-results', staffController.submitResults);
+router.post('/students/:studentId/report-cards/upload', staffController.uploadResultFile);
 
 // ─── Assignments ───
 router.get('/assignments', staffController.getAssignments);
