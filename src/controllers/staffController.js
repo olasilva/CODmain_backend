@@ -968,12 +968,12 @@ async function getStaffSessions(req, res) {
 // SCORES / RESULTS
 // ═══════════════════════════════════════════════════════════════
 function computeGrade(total) {
-  if (total >= 80) return { grade: 'A', remark: 'Excellent' };
-  if (total >= 70) return { grade: 'B1', remark: 'Very Good' };
-  if (total >= 60) return { grade: 'B2', remark: 'Good' };
-  if (total >= 50) return { grade: 'C', remark: 'Fair' };
-  if (total >= 40) return { grade: 'D', remark: 'Pass' };
-  return { grade: 'F', remark: 'Needs Improvement' };
+  if (total >= 80) return { grade: 'A', remark: 'Distinction' };
+  if (total >= 70) return { grade: 'B1', remark: 'Excellent' };
+  if (total >= 60) return { grade: 'B2', remark: 'Very Good' };
+  if (total >= 50) return { grade: 'C', remark: 'Good' };
+  if (total >= 40) return { grade: 'D', remark: 'Fair' };
+  return { grade: 'F', remark: 'Fail' };
 }
 
 const SERVER_MANAGED_REPORT_FIELDS = new Set([
